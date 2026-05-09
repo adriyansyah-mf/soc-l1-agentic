@@ -1,0 +1,12 @@
+# Enables JSON API (GET /search?q=...&format=json). Upstream defaults only list "html",
+# which makes format=json return 403 Forbidden.
+# https://docs.searxng.org/dev/search_api.html
+#
+# Rotate server.secret_key for any internet-exposed instance.
+use_default_settings: true
+server:
+  secret_key: "soc-agent-dev-replace-with-openssl-rand-hex-32"
+search:
+  formats:
+    - html
+    - json

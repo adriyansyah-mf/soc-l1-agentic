@@ -1,0 +1,13 @@
+# Minimal SearXNG for JSON API: GET /search?q=...&format=json
+# Tip: docker compose dari folder ini atau `soc-agent infra searxng-up`
+# Cocok dengan SEARXNG_URL=http://127.0.0.1:${SEARXNG_HOST_PORT:-8888}
+# settings.yml adds json to search.formats (stock image defaults are html-only → 403 on format=json).
+
+services:
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    ports:
+      - "${SEARXNG_HOST_PORT:-8888}:8080"
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+    restart: unless-stopped
