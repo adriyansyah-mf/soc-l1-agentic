@@ -11,6 +11,7 @@ from rich.table import Table
 
 from soc_agent.cli import asyncio_run
 from soc_agent.config import load_settings
+from soc_agent.core.exceptions import IocSearchError
 from soc_agent.siem import get_alert_source
 from soc_agent.workflows.queue import prioritized_alerts
 
@@ -83,4 +84,66 @@ async def _list_async(
         if dedupe:
             rvals.insert(1, str(dup))
         tbl.add_row(*rvals)
+    console.print(tbl)
+
+
+@alerts_app.command("ioc")
+def alerts_search_ioc(
+    value: Annotated[str, typer.Argument(help="IPv4/IPv6, MD5/SHA1/SHA256 hex, or hostname/domain")],
+    since_hours: Annotated[
+        float | None,
+        typer.Option("--since-hours", help="Lookback window (default: SIEM_IOC_SEARCH_LOOKBACK_HOURS)"),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", help="Max hits (capped by SIEM_IOC_SEARCH_MAX_SIZE)"),
+    ] = None,
+    no_full_log: Annotated[
+        bool,
+        typer.Option(
+            "--no-full-log",
+            help="Omit match_phrase on full_log/message (lighter, may miss IOC-only-in-text hits)",
+        ),
+    ] = False,
+) -> None:
+    asyncio_run(_ioc_async(value, since_hours=since_hours, limit=limit, no_full_log=no_full_log))
+
+
+async def _ioc_async(
+    value: str,
+    *,
+    since_hours: float | None,
+    limit: int | None,
+    no_full_log: bool,
+) -> None:
+    console = Console()
+    settings = load_settings()
+    siem = get_alert_source(settings)
+    time_from: datetime | None = None
+    if since_hours is not None:
+        time_from = datetime.now(tz=UTC) - timedelta(hours=since_hours)
+    try:
+        items = await siem.search_alerts_by_ioc(
+            ioc=value,
+            time_from=time_from,
+            size=limit,
+            include_full_log=not no_full_log,
+        )
+    except IocSearchError as exc:
+        console.print(f"[red]{exc.message}[/red]")
+        raise typer.Exit(code=2) from exc
+
+    tbl = Table(title=f"ALERTS MATCHING IOC ({len(items)} hits)", expand=True)
+    for col in ("ID", "Time", "Sev", "Rule", "Host", "SRC", "Brief"):
+        tbl.add_column(col, overflow="fold")
+    for a in items:
+        tbl.add_row(
+            a.id,
+            a.display_ts(),
+            a.severity.upper(),
+            str(a.rule_name or ""),
+            str(a.agent_name or ""),
+            str(a.srcip or ""),
+            (a.description or "")[:120],
+        )
     console.print(tbl)

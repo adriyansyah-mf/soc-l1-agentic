@@ -11,6 +11,7 @@ from soc_agent.llm.base import LLMChatClient
 from soc_agent.llm.schemas import TriageResultSchema
 from soc_agent.memory.repository import MemoryRepository
 from soc_agent.models.alerts import NormalizedAlert
+from soc_agent.session.metrics import SessionRunMetrics
 from soc_agent.triage.engine import TriageEngine
 from soc_agent.triage.workflows import TriageContext, correlate_after_triage
 
@@ -97,6 +98,7 @@ async def enrich_and_triage(
     skip_llm: bool = False,
     enrich_tier_floor: str | None = None,
     llm: LLMChatClient | None = None,
+    session_metrics: SessionRunMetrics | None = None,
 ) -> tuple[TriageResultSchema, TriageContext]:
     """
     Run TI + LLM triage, or lighter paths:
@@ -220,6 +222,9 @@ async def enrich_and_triage(
     )
     if persist_correlation:
         correlate_after_triage(ctx, memory)
+
+    if session_metrics is not None:
+        session_metrics.record_enrich_triage(alert, triage=result, ctx=ctx)
 
     return result, ctx
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -12,6 +12,7 @@ from soc_agent.config.settings import Settings
 from soc_agent.core.exceptions import SiemAPIError
 from soc_agent.models.alerts import NormalizedAlert
 from soc_agent.siem.filters import apply_alert_filters
+from soc_agent.siem.ioc_search import build_ioc_search_body, normalize_and_classify
 from soc_agent.wazuh.parser import parse_ecs_source, parse_wazuh_source
 
 
@@ -130,3 +131,38 @@ class OpenSearchSiemClient:
         body = {"query": {"ids": {"values": [alert_id]}}, "size": 1}
         found = await self._search(body)
         return found[0] if found else None
+
+    async def search_alerts_by_ioc(
+        self,
+        *,
+        ioc: str,
+        time_from: datetime | None = None,
+        time_to: datetime | None = None,
+        size: int | None = None,
+        include_full_log: bool | None = None,
+    ) -> list[NormalizedAlert]:
+        value, ioc_type = normalize_and_classify(ioc)
+        cap = int(self._s.siem_ioc_search_max_size)
+        req = cap if size is None else min(int(size), cap)
+        eff_size = max(1, req)
+        use_fl = (
+            self._s.siem_ioc_search_full_log if include_full_log is None else include_full_log
+        )
+        if time_from is None:
+            time_from = datetime.now(tz=UTC) - timedelta(
+                hours=float(self._s.siem_ioc_search_lookback_hours),
+            )
+
+        ts_field = (self._s.siem_timestamp_field or "@timestamp").strip() or "@timestamp"
+        prof = (self._s.siem_document_profile or "wazuh").strip().lower()
+        body = build_ioc_search_body(
+            document_profile=prof,
+            timestamp_field=ts_field,
+            ioc_type=ioc_type,
+            value=value,
+            time_from=time_from,
+            time_to=time_to,
+            size=eff_size,
+            include_full_log=use_fl,
+        )
+        return await self._search(body)

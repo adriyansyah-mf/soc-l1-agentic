@@ -33,6 +33,8 @@ from soc_agent.workflows.operator_workflow import (
     ticket_policy_gate,
 )
 from soc_agent.workflows.ticket_workflow import ticket_from_alert
+from soc_agent.session.metrics import SessionRunMetrics
+from soc_agent.session.render import print_session_advice
 
 
 def _enrichment_line_is_searx_meta(b: object) -> bool:
@@ -149,6 +151,7 @@ async def operator_loop(
 ) -> None:
     console = Console()
     settings = load_settings()
+    metrics = SessionRunMetrics()
     poll_s = interval if interval is not None else settings.poll_interval_seconds
     batch = settings.operator_alert_batch_size
     do_narrate = narrate_cli or settings.operator_enable_narration
@@ -189,62 +192,74 @@ async def operator_loop(
 
     try:
         k = 0
-        while True:
-            k += 1
-            console.rule(datetime.now(tz=UTC).strftime("%H:%M:%SZ cycle ") + str(k))
+        try:
+            while True:
+                k += 1
+                console.rule(datetime.now(tz=UTC).strftime("%H:%M:%SZ cycle ") + str(k))
 
-            try:
-                queue = await siem.list_alerts(size=batch)
-            except SiemAPIError as exc:
-                console.print(f"[red]SIEM FAIL[/red] {exc.message} {exc.details or ''}".strip())
-                if once:
-                    break
-                await asyncio.sleep(max(10.0, poll_s))
-                continue
+                try:
+                    queue = await siem.list_alerts(size=batch)
+                except SiemAPIError as exc:
+                    metrics.record_siem_failure()
+                    metrics.record_operator_cycle(idle=True)
+                    console.print(f"[red]SIEM FAIL[/red] {exc.message} {exc.details or ''}".strip())
+                    if once:
+                        break
+                    await asyncio.sleep(max(10.0, poll_s))
+                    continue
 
-            fresh = [a for a in queue if a.id not in seen]
-            if not fresh:
-                console.print("  idle (no new alert ids)")
+                fresh = [a for a in queue if a.id not in seen]
+                if not fresh:
+                    console.print("  idle (no new alert ids)")
+                    metrics.record_operator_cycle(idle=True)
+                    if once:
+                        break
+                    await asyncio.sleep(max(5.0, poll_s))
+                    continue
+
+                if dedupe:
+                    batches = dedupe_partition(fresh)
+                else:
+                    batches = [(a, 1, [a.id]) for a in fresh]
+
+                for alert_row, dup_count, member_ids in batches:
+                    for i in member_ids:
+                        seen.add(i)
+                    if dup_count > 1:
+                        metrics.record_dedupe_merge(dup_count)
+                        console.print(
+                            f"  [dim]dedupe[/dim] merged {dup_count} alerts (host+rule) "
+                            f"→ case [cyan]{alert_row.id}[/cyan]",
+                        )
+                    await _human_style_case(
+                        console,
+                        settings=settings,
+                        alert_row=alert_row,
+                        memory=mem,
+                        agg=agg,
+                        te=te,
+                        llm=llm,
+                        sirp=sirp,
+                        escalate_allowed=escalate,
+                        do_narrate=do_narrate,
+                        min_severity=min_severity,
+                        enrich_floor_override=enrich_floor_override,
+                        max_fp=max_fp,
+                        no_ticket=no_ticket,
+                        ticket_always=ticket_always,
+                        dup_count=dup_count,
+                        session_metrics=metrics,
+                    )
+
+                metrics.record_operator_cycle(idle=False)
+
                 if once:
                     break
                 await asyncio.sleep(max(5.0, poll_s))
-                continue
-
-            if dedupe:
-                batches = dedupe_partition(fresh)
-            else:
-                batches = [(a, 1, [a.id]) for a in fresh]
-
-            for alert_row, dup_count, member_ids in batches:
-                for i in member_ids:
-                    seen.add(i)
-                if dup_count > 1:
-                    console.print(
-                        f"  [dim]dedupe[/dim] merged {dup_count} alerts (host+rule) → case [cyan]{alert_row.id}[/cyan]",
-                    )
-                await _human_style_case(
-                    console,
-                    settings=settings,
-                    alert_row=alert_row,
-                    memory=mem,
-                    agg=agg,
-                    te=te,
-                    llm=llm,
-                    sirp=sirp,
-                    escalate_allowed=escalate,
-                    do_narrate=do_narrate,
-                    min_severity=min_severity,
-                    enrich_floor_override=enrich_floor_override,
-                    max_fp=max_fp,
-                    no_ticket=no_ticket,
-                    ticket_always=ticket_always,
-                    dup_count=dup_count,
-                )
-
-            if once:
-                break
-            await asyncio.sleep(max(5.0, poll_s))
+        except KeyboardInterrupt:
+            console.print("\n[yellow]operator interrupted[/yellow]")
     finally:
+        print_session_advice(console, metrics, settings)
         mem.close()
 
     console.print("[green]operator stopped[/green]")
@@ -268,6 +283,7 @@ async def _human_style_case(
     no_ticket: bool,
     ticket_always: bool,
     dup_count: int = 1,
+    session_metrics: SessionRunMetrics | None = None,
 ) -> None:
     palette = {"low": "green", "medium": "yellow", "high": "red", "critical": "magenta"}
     col = palette.get(alert_row.severity.lower(), "white")
@@ -303,8 +319,11 @@ async def _human_style_case(
             skip_llm=not run_deep,
             enrich_tier_floor=tier_floor,
             llm=llm,
+            session_metrics=session_metrics,
         )
     except Exception as exc:  # noqa: BLE001
+        if session_metrics is not None:
+            session_metrics.record_pipeline_exception()
         detail = format_operator_exception_detail(exc, log_level=settings.log_level)
         console.print(
             Panel(
@@ -433,9 +452,21 @@ async def _human_style_case(
             try:
                 out = await ticket_from_alert(sirp, ctx)
                 console.print(Syntax(json.dumps(out, indent=2, default=str)[:2600], "json"))
+                if session_metrics is not None:
+                    session_metrics.record_ticket_outcome(
+                        opened=True,
+                        policy_skip=False,
+                        error=False,
+                    )
             except Exception as exc:  # noqa: BLE001
                 detail = format_operator_exception_detail(exc, log_level=settings.log_level)
                 console.print("  [red]ticket err[/red]")
+                if session_metrics is not None:
+                    session_metrics.record_ticket_outcome(
+                        opened=False,
+                        policy_skip=False,
+                        error=True,
+                    )
                 console.print(
                     Panel(
                         Text(detail, overflow="fold"),
@@ -447,5 +478,7 @@ async def _human_style_case(
             console.print("  [yellow]skipped[/yellow]")
     elif escalate_allowed and not gate.open_ticket:
         console.print("  (6/6) [bold]ticket[/bold] gated")
+        if session_metrics is not None:
+            session_metrics.record_ticket_outcome(opened=False, policy_skip=True, error=False)
     else:
         console.print("  (6/6) [bold]ticket[/bold] off (SOC_OPERATOR_AUTO_TICKET/--ticket-policy)")

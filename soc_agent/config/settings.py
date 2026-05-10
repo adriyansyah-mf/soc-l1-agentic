@@ -101,6 +101,11 @@ class Settings(BaseSettings):
     )
 
     log_level: str = Field(default="INFO", alias="SOC_AGENT_LOG_LEVEL")
+    session_advice_on_exit: bool = Field(
+        default=True,
+        alias="SOC_SESSION_ADVICE_ON_EXIT",
+        description="After watch/operator stops, print heuristic tuning / ops recommendations (no extra LLM).",
+    )
 
     # SIEM / alert source (internal model is always :class:`~soc_agent.models.alerts.NormalizedAlert`)
     siem_connector: SiemConnector = Field(default=SiemConnector.wazuh, alias="SOC_SIEM_CONNECTOR")
@@ -142,6 +147,26 @@ class Settings(BaseSettings):
         le=600.0,
         alias="WAZUH_INDEXER_TIMEOUT_SECONDS",
         description="HTTP timeout for Wazuh Indexer/OpenSearch _search (connect + read)",
+    )
+
+    # IOC hunt in SIEM index (bounded time window + structured bool query — no wildcards from user)
+    siem_ioc_search_max_size: int = Field(
+        default=50,
+        ge=1,
+        le=200,
+        alias="SIEM_IOC_SEARCH_MAX_SIZE",
+    )
+    siem_ioc_search_lookback_hours: float = Field(
+        default=168.0,
+        ge=1.0,
+        le=720.0,
+        alias="SIEM_IOC_SEARCH_LOOKBACK_HOURS",
+        description="Default lookback when --since-hours not passed (caps index scan cost).",
+    )
+    siem_ioc_search_full_log: bool = Field(
+        default=True,
+        alias="SIEM_IOC_SEARCH_FULL_LOG",
+        description="Add match_phrase on full_log/message (noisier but catches IOC only in raw text).",
     )
 
     # LLM

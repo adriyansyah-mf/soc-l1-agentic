@@ -26,3 +26,18 @@ class AlertSource(Protocol):
 
     async def get_alert(self, alert_id: str) -> NormalizedAlert | None:
         """Fetch a single alert by SIEM document id / stable id."""
+
+    async def search_alerts_by_ioc(
+        self,
+        *,
+        ioc: str,
+        time_from: datetime | None = None,
+        time_to: datetime | None = None,
+        size: int | None = None,
+        include_full_log: bool | None = None,
+    ) -> list[NormalizedAlert]:
+        """Search alert index for documents matching a single IOC (IP / hash / domain).
+
+        Queries are time-bounded and use bool ``should`` clauses (no user-supplied wildcards).
+        Implementations should respect ``SIEM_IOC_SEARCH_*`` settings for caps and lookback.
+        """

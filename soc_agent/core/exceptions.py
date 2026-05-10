@@ -18,6 +18,10 @@ class SiemAPIError(SOCAgentError):
     """SIEM / alert-source HTTP or query failure (Wazuh indexer, OpenSearch, etc.)."""
 
 
+class IocSearchError(SiemAPIError):
+    """Invalid IOC input or unusable IOC query constraints."""
+
+
 class WazuhAPIError(SiemAPIError):
     """Wazuh API or indexer communication failure."""
 
